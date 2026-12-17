@@ -1,0 +1,11 @@
+services:
+  minio:
+    image: safar-minio:latest
+  api:
+    image: safar-api:latest
+  worker:
+    image: safar-worker:latest
+  web:
+    image: safar-web:latest
+  postgres:
+    ports: !override ["127.0.0.1:55432:5432"]
