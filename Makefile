@@ -2,9 +2,11 @@ SHELL := /bin/bash
 export GOPATH ?= $(CURDIR)/.cache/go
 export GOCACHE ?= $(CURDIR)/.cache/go-build
 export GOTOOLCHAIN := go1.27.4
-.PHONY: init up down migrate seed gen test lint build e2e archive demo-link demo-stop
+.PHONY: init up down migrate seed gen test lint build e2e archive demo-link demo-server demo-stop
 demo-link:
 	python3 scripts/publish-demo.py
+demo-server:
+	python3 scripts/publish-demo.py --tailscale
 demo-stop:
 	python3 scripts/publish-demo.py --stop
 init:

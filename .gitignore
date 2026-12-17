@@ -1,0 +1,26 @@
+# Secrets: local .env and public demo state (.cache/public-demo/.env, url.txt)
+.env
+.env.*
+!.env.example
+.cache/
+
+# Dependencies and builds
+node_modules/
+.next/
+*.tsbuildinfo
+
+# Tests and reports
+test-results/
+playwright-report/
+coverage/
+
+# Archives, logs, caches
+safar.zip
+*.log
+__pycache__/
+
+# OS and editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

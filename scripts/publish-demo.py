@@ -1,5 +1,13 @@
-"""Publish a separate, seeded demo through an unauthenticated temporary HTTPS tunnel."""
+"""Publish a separate, seeded demo through an HTTPS tunnel.
+
+Default (`make demo-link`): Cloudflare Quick Tunnel, a temporary trycloudflare.com
+address that changes whenever the tunnel restarts.
+`--tailscale` (`make demo-server`): Tailscale Funnel, a permanent
+https://<TS_HOSTNAME>.<tailnet>.ts.net address that survives restarts and reboots.
+"""
 import base64
+import http.client
+import json
 import os
 import pathlib
 import re
@@ -7,7 +15,6 @@ import secrets
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.parse
 import urllib.request
 
@@ -15,6 +22,7 @@ root = pathlib.Path(__file__).resolve().parents[1]
 state = root / '.cache/public-demo'
 state.mkdir(parents=True, exist_ok=True)
 env_path = state / '.env'
+use_tailscale = '--tailscale' in sys.argv
 
 def save_env(values):
     descriptor = os.open(env_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -39,28 +47,77 @@ else:
     }
     save_env(values)
 
-compose = ['docker','compose','--project-name','safar-public-demo','--env-file',str(env_path),'-f',str(root/'deploy/public-demo.compose.yml')]
+compose = ['docker','compose','--project-name','safar-public-demo','--env-file',str(env_path),
+           '-f',str(root/'deploy/public-demo.compose.yml'),'--profile','tailscale']
 def run(*args): subprocess.run(compose+list(args),cwd=root,check=True)
 
 if '--stop' in sys.argv:
     run('down')
-    print('Temporary demo stopped. Demo volumes preserved.')
+    print('Public demo stopped. Demo volumes preserved.')
     raise SystemExit(0)
+
+def tailscale(*args):
+    """Run the tailscale CLI inside the container and parse its JSON output."""
+    result = subprocess.run(compose+['exec','-T','tailscale','tailscale',*args],cwd=root,capture_output=True,text=True)
+    if result.returncode != 0:
+        return None
+    try:
+        return json.loads(result.stdout or 'null')
+    except ValueError:
+        return None
+
+def tailscale_url():
+    """Start the Funnel node and return its permanent https://<host>.<tailnet>.ts.net address."""
+    run('rm','--stop','--force','tunnel')
+    run('up','-d','postgres','minio','gateway','tailscale')
+    status = None
+    deadline = time.monotonic()+120
+    while time.monotonic()<deadline:
+        status = tailscale('status','--json')
+        if status and status.get('BackendState')=='Running' and (status.get('Self') or {}).get('DNSName'):
+            break
+        time.sleep(2)
+    else:
+        backend = (status or {}).get('BackendState','not started')
+        raise SystemExit(f'Tailscale is not logged in (state: {backend}). On the first start pass an auth key: '
+                         'TS_AUTHKEY=tskey-auth-... make demo-server. '
+                         'Logs: docker compose -p safar-public-demo logs tailscale')
+    host = status['Self']['DNSName'].rstrip('.')
+    if host not in (status.get('CertDomains') or []):
+        raise SystemExit('HTTPS certificates are off for this tailnet. Tailscale admin console → DNS → '
+                         'HTTPS Certificates → Enable, then run the same command again.')
+    if 'funnel' not in ((status.get('Self') or {}).get('CapMap') or {}):
+        raise SystemExit('Funnel is not allowed for this device. Tailscale admin console → Access controls → '
+                         'Funnel → Add Funnel to policy, then run the same command again.')
+    def applied():
+        config = tailscale('serve','status','--json') or {}
+        return bool((config.get('AllowFunnel') or {}).get(host+':443'))
+    if not applied():
+        # The container applies serve.json on start: restart it after tailnet settings change.
+        run('restart','tailscale')
+        deadline = time.monotonic()+90
+        while time.monotonic()<deadline and not applied():
+            time.sleep(2)
+        if not applied():
+            raise SystemExit('Funnel config was not applied. Logs: docker compose -p safar-public-demo logs tailscale')
+    return 'https://'+host
+
+def quick_tunnel_url():
+    """Start a Cloudflare Quick Tunnel and return its temporary trycloudflare.com address."""
+    run('rm','--stop','--force','tailscale')
+    run('up','-d','postgres','minio','gateway','tunnel')
+    deadline = time.monotonic()+90
+    while time.monotonic()<deadline:
+        logs = subprocess.run(compose+['logs','--no-color','tunnel'],cwd=root,capture_output=True,text=True,check=True)
+        found = re.findall(r'https://[a-z0-9-]+\.trycloudflare\.com',logs.stdout+logs.stderr)
+        if found:
+            return found[-1]
+        time.sleep(1)
+    raise SystemExit('Tunnel did not return a URL. Inspect: docker compose … logs tunnel')
 
 print('Building the isolated demo API and gateway…',flush=True)
 run('build','api','gateway')
-run('up','-d','postgres','minio','gateway','tunnel')
-deadline = time.monotonic()+90
-public = None
-while time.monotonic()<deadline:
-    logs = subprocess.run(compose+['logs','--no-color','tunnel'],cwd=root,capture_output=True,text=True,check=True)
-    found = re.findall(r'https://[a-z0-9-]+\.trycloudflare\.com',logs.stdout+logs.stderr)
-    if found:
-        public = found[-1]
-        break
-    time.sleep(1)
-if not public:
-    raise SystemExit('Tunnel did not return a URL. Inspect: docker compose … logs tunnel')
+public = tailscale_url() if use_tailscale else quick_tunnel_url()
 values['WEB_ORIGIN'] = public
 values['S3_PUBLIC_ENDPOINT'] = urllib.parse.urlsplit(public).netloc
 save_env(values)
@@ -68,15 +125,17 @@ save_env(values)
 print('Starting the demo app with its HTTPS origin…',flush=True)
 run('up','-d','api','worker','web')
 run('run','--rm','api','/app/seed')
-deadline = time.monotonic()+90
+if use_tailscale:
+    print('Waiting for '+public+' to answer: a new Funnel address can take up to 10 minutes to appear in DNS…',flush=True)
+deadline = time.monotonic()+(600 if use_tailscale else 90)
 last = ''
 while time.monotonic()<deadline:
     try:
         with urllib.request.urlopen(public+'/api/health',timeout=10) as response:
             if response.status==200:
-                print('Demo URL: '+public+'/ru',flush=True)
+                print(('Permanent demo URL: ' if use_tailscale else 'Demo URL: ')+public+'/ru',flush=True)
                 raise SystemExit(0)
-    except (urllib.error.URLError,TimeoutError) as error:
+    except (OSError,http.client.HTTPException) as error:
         last = str(error)
-    time.sleep(2)
-raise SystemExit('The tunnel is not reachable yet: '+last)
+    time.sleep(2 if not use_tailscale else 5)
+raise SystemExit('The public address is not reachable yet: '+last)

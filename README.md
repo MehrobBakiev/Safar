@@ -115,4 +115,4 @@ python3 scripts/local.py test
 
 Архив: `make archive` создаёт `safar.zip` в корне проекта без `.env`, зависимостей, кешей и сборок.
 
-Для временной внешней HTTPS-ссылки на отдельную демо-копию: `make demo-link`. Остановить её: `make demo-stop`. Подробности — [docs/PUBLIC_DEMO.md](docs/PUBLIC_DEMO.md).
+Публичная демо-копия по HTTPS: постоянный адрес на сервере — `scripts/server-setup.sh` (внутри вызывает `make demo-server`, Tailscale Funnel), временный адрес со своего компьютера — `make demo-link`. Остановить: `make demo-stop`. Пошагово — [docs/PUBLIC_DEMO.md](docs/PUBLIC_DEMO.md).

@@ -68,6 +68,24 @@ services:
     networks: [edge]
     restart: unless-stopped
     depends_on: [gateway]
+  # Permanent address https://<TS_HOSTNAME>.<tailnet>.ts.net via Tailscale Funnel.
+  # Started only by `make demo-server`; see docs/PUBLIC_DEMO.md.
+  tailscale:
+    image: tailscale/tailscale:v1.106.4
+    profiles: [tailscale]
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
+      TS_HOSTNAME: ${TS_HOSTNAME:-safar}
+      TS_AUTH_ONCE: "true"
+      TS_USERSPACE: "true"
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SERVE_CONFIG: /config/serve.json
+    volumes:
+      - demo-tailscale:/var/lib/tailscale
+      - ./tailscale-funnel.json:/config/serve.json:ro
+    networks: [edge]
+    restart: unless-stopped
+    depends_on: [gateway]
 networks:
   private:
     internal: true
@@ -75,3 +93,4 @@ networks:
 volumes:
   demo-postgres:
   demo-minio:
+  demo-tailscale:
